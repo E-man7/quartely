@@ -8,6 +8,8 @@ strategy in config/quarterly.yaml (or --strategy): triad930 = 9:30 manipulation
     python -m quarterly backtest --start 2026-01-02 --end 2026-10-20 [--rr 4] [--session-start 6] [--feed sip]
     python -m quarterly coverage --start 2026-10-01 --end 2026-10-20   # bars per symbol in the entry window
     python -m quarterly chart --trades results/quarterly/trades_<tag>.csv   # rebuild the trade chart page
+    python -m quarterly dashboard               # trade alerts + countdowns at http://127.0.0.1:8060
+    python -m quarterly notify-test             # send a test alert through every enabled channel
 
 Separate from the HMM bot (main.py). Both use the same Alpaca account: run one at a time.
 """
@@ -42,6 +44,10 @@ def main(argv=None) -> int:
         b.add_argument("--rr", type=float)
         b.add_argument("--equity", type=float, default=100_000.0)
         b.add_argument("--no-cache", action="store_true")
+    db = sub.add_parser("dashboard", help="browser dashboard with trade alerts (reads the live bot's status file)")
+    db.add_argument("--port", type=int, help="default: notifications.dashboard_port")
+    db.add_argument("--no-browser", action="store_true", help="do not open the page")
+    sub.add_parser("notify-test", help="send a test alert (desktop / webhook / dashboard)")
     ch = sub.add_parser("chart", help="interactive HTML chart of a backtest's trades")
     ch.add_argument("--trades", required=True, type=Path, help="trades_<tag>.csv written by the backtest")
     ch.add_argument("--feed", choices=["iex", "sip"], help="day feed the backtest used (default: backtest_day_feed)")
@@ -65,7 +71,23 @@ def main(argv=None) -> int:
     if args.command == "live":
         from quarterly.live import QuarterlyBot
 
-        QuarterlyBot(cfg, creds).run()
+        from quarterly.notify import Notifier
+
+        QuarterlyBot(cfg, creds, notifier=Notifier(cfg.notifications, creds)).run()
+        return 0
+
+    if args.command == "dashboard":
+        from quarterly.dashboard import serve
+
+        serve(cfg.notifications, port=args.port, open_browser=not args.no_browser)
+        return 0
+
+    if args.command == "notify-test":
+        from quarterly.notify import Notifier
+
+        ev = Notifier(cfg.notifications, creds).event(
+            "heads_up", "Test alert", "Notifications are working. A real one comes before each entry window.")
+        print("Sent." if ev else "Notifications are disabled (notifications.enabled: false).")
         return 0
 
     from quarterly.data import MinuteBars, coverage
@@ -104,6 +126,7 @@ def main(argv=None) -> int:
         return 0
 
     from quarterly.backtest import Backtester, report
+    from quarterly.execution import sizing
 
     bt = Backtester(cfg, args.equity)
     trades = bt.run(bars)
@@ -118,12 +141,22 @@ def main(argv=None) -> int:
     elif cfg.strategy == "silverbullet":
         when = "sessions " + ", ".join("{:02d}:{:02d}".format(*t) for t in cfg.silverbullet.sessions) + \
             " (" + "+".join(cfg.silverbullet.models) + ")"
+    elif cfg.strategy == "nano369":
+        nc = cfg.nano369
+        hours = ("all hours" if nc.entry_start is None
+                 else "{:02d}:{:02d}-{:02d}:{:02d}".format(*nc.entry_start, *nc.entry_end))
+        when = (f"{nc.symbol} vs {nc.partner}, 3/6/9 on {'+'.join(nc.align)}, {nc.narrative} SSMT, "
+                f"exit end of {nc.exit_at}, {hours}")
+    elif cfg.strategy == "aligned":
+        ac = cfg.aligned
+        when = (f"{ac.cycle} SSMT in the aligned quarter of sessions {list(ac.sessions)}, {ac.target_rr:g}R, "
+                f"exit by " + ", ".join("{:02d}:{:02d}".format(*t) for t in ac.exit_by))
     elif cfg.strategy == "nyopen":
         when = "entries " + ", ".join("{:02d}:{:02d}".format(*t) for t in cfg.nyopen.entry_times)
     else:
         when = "window {:02d}:{:02d}-{:02d}:{:02d}".format(*cfg.triad.window_start, *cfg.triad.window_end)
     print(f"Quarterly {name} backtest {args.start} .. {args.end}  {when}  "
-          f"RR {cfg.rr:g}  risk {cfg.risk_pct}%  symbols {', '.join(cfg.symbols)}")
+          f"RR {cfg.rr:g}  risk {sizing(cfg)[0]}%  symbols {', '.join(cfg.symbols)}")
     print(rep.to_string(float_format=lambda x: f"{x:,.3f}") if not rep.empty else "No trades.")
     print(f"Final equity ${bt.equity:,.2f}  |  trades saved to {out / f'trades_{tag}.csv'}")
     rep.to_csv(out / f"report_{tag}.csv")

@@ -3,10 +3,13 @@
 # account: run ONE of them at a time.
 # Keys come from .env only. Paper unless the environment has LIVE_TRADING=true.
 
-# Active: nyopen (NY open v2, 09:30) and silverbullet (03:00 / 10:00 / 14:00), run together by one bot.
-# Each has its own order prefix (qtny / qtsb) and trade limits; an index holds one position at a time,
-# and on the same index and minute the first listed wins. triad930 and q3 are dormant.
-strategies: [nyopen, silverbullet]
+# Active: nyopen (NY open v2, 09:30), silverbullet (03:00 / 10:00 / 14:00) and nano369 (nano 3/6/9 quarters,
+# QQQ, 09:30-15:45), run together by one bot. Each has its own order prefix (qtny / qtsb / qtn9) and trade
+# limits; an index holds one position at a time, and on the same index and minute the first listed wins.
+# nano369 is listed last and stays flat in the nyopen / silverbullet entry windows. triad930 and q3 are dormant.
+# aligned (NY 3-3-3 micro SSMT, 09:45-10:07, 1R, prefix qtal) added 2026-12-01 on paper: it closes by 10:19,
+# so nyopen / silverbullet trade exactly as without it (Jun-Nov combined backtest: identical trades).
+strategies: [nyopen, silverbullet, aligned, nano369]
 
 # --- nyopen ---------------------------------------------------------------
 # At exactly 09:30 NY (daylight saving handled): an index above both its 00:00
@@ -122,6 +125,30 @@ loop_delay_seconds: 5            # wake this long after each minute closes
 dry_run: false                   # log orders instead of sending them (also: DRY_RUN=true env)
 results_dir: results/quarterly
 
+# Nano 3/6/9 (strategy: nano369). Backtest alone: python -m quarterly backtest --strategy nano369 --feed sip ...
+# Trades nano quarters (5.625 min) whose labels reduce to 3/6/9 on every cycle in `align`, at the quarter open,
+# in the direction of a fresh confirmed SSMT on the `narrative` cycle; stop = previous nano quarter's low/high;
+# exit at the end of the `exit_at` quarter. Research backtest Jan-Nov 2026 (QQQ vs SPY, all hours): profit
+# factor ~1.18 Jan-May, ~0.97 Jun-Nov after 1c/share: no consistent edge. Paper only.
+nano369:
+  symbol: QQQ                    # traded (must be in a group above, so its bars are loaded)
+  partner: SPY                   # SSMT partner
+  align: [nano, micro, 90m]      # all three 3/6/9; [nano, micro] or [nano] trade more often
+  narrative: micro               # micro | 90m | session
+  fresh_quarters: 2              # narrative SSMT no older than 2 micro quarters (45 min)
+  exit_at: micro                 # nano | micro | 90m
+  stop_buffer: 0.0
+  target_rr: 0.0                 # 0 = quarter-end exit only
+  allow_longs: true
+  allow_shorts: true
+  entry_start: "09:30"           # null + null = all hours (backtest only: overnight live data is 16 min late)
+  entry_end: "15:45"
+  max_trades_per_day: 40
+  flat_at: "15:55"
+  risk_pct: 0.25                 # own sizing: % of equity risked per trade (shared risk_pct stays for the others)
+  max_leverage: 0.5              # position value <= 0.5 x equity, leaving buying power for nyopen / silverbullet
+  avoid: [nyopen, silverbullet]  # no nano trade still open at a nyopen entry time or in a silverbullet macro window
+
 # Silver bullet models (strategy: silverbullet), dormant unless selected above. Times NY.
 silverbullet:
   models: [reversal, continuation]
@@ -135,3 +162,35 @@ silverbullet:
   max_trades_per_day: 3
   max_trades_per_session: 1
   flat_at: "15:55"
+
+# Trade alerts from the live bot (python -m quarterly live) and the dashboard that shows them
+# (python -m quarterly dashboard, then open http://127.0.0.1:8060). Alerts: a heads-up `lead_minutes`
+# before each entry window opens, "entering now" just before an order is sent, then its result, and
+# opt-outs / backup stops / flattening. Read-only: never changes what the strategies trade.
+notifications:
+  enabled: true
+  lead_minutes: [5, 1]           # heads-up 5 and 1 minutes before a window (the loop runs once a minute)
+  heads_up: [nyopen, silverbullet, aligned, nano369]   # nano369: only quarters with a fresh SSMT behind them
+  desktop: true                  # macOS notification with sound
+  sound: Glass                   # any name in /System/Library/Sounds; "" for silent
+  webhook: false                 # also post to ALERT_WEBHOOK_URL from .env (Slack / Discord)
+  status_file: logs/quarterly_status.json
+  events_file: logs/quarterly_events.jsonl
+  dashboard_host: 127.0.0.1      # local only
+  dashboard_port: 8060
+
+# Aligned-quarter SSMT (strategy: aligned), see quarterly/aligned.py. A sequential SMT across QQQ / SPY / DIA
+# inside the quarter where session, 90m and micro numbers match (NY 3-3-3: 09:45-10:07), 1R target.
+# Research on NQ / ES / YM futures, Nov 2026: micro SSMT in the NY window 59% wins at 1R, +0.18R (39 trades).
+aligned:
+  cycle: micro                   # SSMT between the previous and current micro quarter
+  sessions: [3]                  # 3 = NY. 1 Asia / 2 London: overnight ETF data is 16 min late on the free plan
+  trade: [QQQ, SPY, DIA]         # each is entered on a signal, one trade per market per window
+  pick: widest_stop              # trade only the market whose stop is the widest % of its price (all: every one)
+  target_rr: 1.0
+  stop_buffer: 0.0
+  exit_by: ["09:28", "10:19"]    # close at the first after entry: flat before nyopen 09:30 / silver bullet 10:21
+  max_trades_per_day: 1          # per market
+  flat_at: "15:55"
+  risk_pct: 0.25                 # own sizing, per market (3 markets: up to 0.75% at risk per window)
+  max_leverage: 0.5              # each position <= 0.5 x equity

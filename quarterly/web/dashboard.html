@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quarterly Bot</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --ink: #1b1f24; --muted: #667085; --line: #e4e7ec;
+    --good: #12805c; --warn: #b7791f; --bad: #c0362c; --info: #2f6fdb; --track: #eceff3;
+    --good-bg: #e7f6ef; --warn-bg: #fdf3e1; --bad-bg: #fdecea; --info-bg: #e8f0fd;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1216; --card: #171b21; --ink: #e6e9ee; --muted: #8b95a5; --line: #262c35;
+      --good: #3ccf91; --warn: #f0b44c; --bad: #f2685c; --info: #6ea2ff; --track: #232932;
+      --good-bg: #12291f; --warn-bg: #2d2412; --bad-bg: #321715; --info-bg: #142036;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .num { font-variant-numeric: tabular-nums; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 14px 24px;
+           border-bottom: 1px solid var(--line); background: var(--card); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 650; }
+  .spacer { flex: 1; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .b-good { color: var(--good); background: var(--good-bg); } .b-warn { color: var(--warn); background: var(--warn-bg); }
+  .b-bad { color: var(--bad); background: var(--bad-bg); }    .b-info { color: var(--info); background: var(--info-bg); }
+  .b-muted { color: var(--muted); background: var(--track); }
+  button { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--card); color: var(--ink); cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--info); color: #fff; border-color: var(--info); }
+  #flash { display: none; margin: 16px 24px 0; padding: 16px 18px; border-radius: 12px; border: 2px solid var(--bad);
+           background: var(--bad-bg); color: var(--ink); }
+  #flash.show { display: flex; gap: 16px; align-items: center; animation: pulse 1.2s ease-in-out 4; }
+  #flash .big { font-size: 22px; font-weight: 700; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 6px var(--bad-bg); } }
+  main { padding: 16px 24px 32px; display: grid; gap: 16px; grid-template-columns: repeat(12, 1fr); max-width: 1400px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; min-width: 0; }
+  .card h2 { margin: 0 0 12px; font-size: 12px; font-weight: 650; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
+  .s4 { grid-column: span 4; } .s5 { grid-column: span 5; } .s7 { grid-column: span 7; } .s8 { grid-column: span 8; } .s12 { grid-column: span 12; }
+  @media (max-width: 1000px) { .s4, .s5, .s7, .s8 { grid-column: span 12; } main, header { padding-left: 16px; padding-right: 16px; } #flash { margin: 16px 16px 0; } }
+  #next { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 24px; }
+  #countdown { font-size: 56px; font-weight: 700; line-height: 1; letter-spacing: -1px; }
+  #countdown.soon { color: var(--warn); } #countdown.now { color: var(--bad); }
+  #nextLabel { font-size: 18px; font-weight: 600; } .muted { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  td.r, th.r { text-align: right; }
+  .empty { color: var(--muted); padding: 8px 0; }
+  .scroll { max-height: 420px; overflow: auto; }
+  .ev { display: grid; grid-template-columns: 64px 1fr; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .ev:last-child { border-bottom: 0; } .ev .t { color: var(--muted); font-size: 12px; padding-top: 2px; }
+  .ev .ti { font-weight: 600; } .ev .m { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+  .ev.new { animation: fadein 2s ease-out; } @keyframes fadein { from { background: var(--info-bg); } }
+  .strat { font-size: 11px; }
+  #toasts { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 5; max-width: min(380px, calc(100vw - 32px)); }
+  .toast { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--info); border-radius: 10px;
+           padding: 10px 12px; box-shadow: 0 6px 20px rgba(0,0,0,.15); }
+  .toast.trade, .toast.bad { border-left-color: var(--bad); } .toast.warn { border-left-color: var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Quarterly bot</h1>
+  <span id="mode" class="badge b-muted">—</span>
+  <span id="beat" class="badge b-muted">waiting for bot</span>
+  <span class="spacer"></span>
+  <span id="clock" class="muted num"></span>
+  <button id="sound">Sound on</button>
+  <button id="enable" class="primary">Enable alerts</button>
+</header>
+
+<div id="flash" role="alert">
+  <div><div class="big" id="flashTitle"></div><div id="flashMsg" class="muted"></div></div>
+  <span class="spacer"></span>
+  <button id="flashClose">Dismiss</button>
+</div>
+
+<main>
+  <section class="card s8">
+    <h2>Next entry window</h2>
+    <div id="next">
+      <div id="countdown" class="num">--:--</div>
+      <div><div id="nextLabel">—</div><div id="nextSub" class="muted"></div></div>
+    </div>
+  </section>
+  <section class="card s4">
+    <h2>Today</h2>
+    <table><tbody id="today"></tbody></table>
+  </section>
+
+  <section class="card s7">
+    <h2>Open positions</h2>
+    <table>
+      <thead><tr><th>Symbol</th><th>Strategy</th><th class="r">Qty</th><th class="r">Last</th><th class="r">Stop</th></tr></thead>
+      <tbody id="positions"></tbody>
+    </table>
+  </section>
+  <section class="card s5">
+    <h2>Coming up</h2>
+    <div class="scroll" style="max-height:260px"><table><tbody id="schedule"></tbody></table></div>
+  </section>
+
+  <section class="card s12">
+    <h2>Alerts</h2>
+    <div id="events" class="scroll"></div>
+  </section>
+</main>
+<div id="toasts"></div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const TZ = "America/New_York";
+  const tfmt = new Intl.DateTimeFormat("en-US", {timeZone: TZ, hour: "2-digit", minute: "2-digit", hour12: false});
+  const sfmt = new Intl.DateTimeFormat("en-US", {timeZone: TZ, hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false});
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const NAMES = {nyopen: "NY open", silverbullet: "Silver bullet", nano369: "Nano 3/6/9", aligned: "Aligned SSMT"};
+  const BADGE = {info: "b-info", trade: "b-bad", warn: "b-warn", bad: "b-bad"};
+  const ALERT_KINDS = new Set(["entering", "filled", "dry_run", "rejected"]);
+
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+  };
+  let soundOn = store.get("q-sound", "1") === "1";
+  let audio = null, lastId = null, data = null, skew = 0;
+
+  // ------------------------------------------------------------ alerts
+  function beep(urgent) {
+    if (!soundOn) return;
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      const notes = urgent ? [880, 660, 880, 660] : [660, 880];
+      notes.forEach((f, i) => {
+        const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + i * 0.18;
+        o.frequency.value = f; o.type = "sine";
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.25, t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+        o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.17);
+      });
+    } catch (e) {}
+  }
+  function toast(ev) {
+    const el = document.createElement("div");
+    el.className = "toast " + ev.level;
+    el.innerHTML = `<div style="font-weight:600">${esc(ev.title)}</div><div class="muted">${esc(ev.message)}</div>`;
+    $("toasts").prepend(el);
+    setTimeout(() => el.remove(), 12000);
+  }
+  function alertFor(ev) {
+    const urgent = ev.kind === "entering" || ev.level === "bad";
+    beep(urgent);
+    toast(ev);
+    if (ALERT_KINDS.has(ev.kind)) {
+      $("flashTitle").textContent = ev.title;
+      $("flashMsg").textContent = ev.message + "  ·  " + sfmt.format(new Date(ev.ts)) + " NY";
+      $("flash").classList.remove("show"); void $("flash").offsetWidth; $("flash").classList.add("show");
+    }
+    try {
+      if ("Notification" in window && Notification.permission === "granted") {
+        const n = new Notification(ev.title, {body: ev.message, tag: "q-" + ev.id, requireInteraction: urgent});
+        n.onclick = () => { window.focus(); n.close(); };
+      }
+    } catch (e) {}
+  }
+  function updateEnable() {
+    const ok = "Notification" in window && Notification.permission === "granted";
+    $("enable").textContent = ok ? "Alerts on" : "Enable alerts";
+    $("enable").className = ok ? "" : "primary";
+    $("sound").textContent = soundOn ? "Sound on" : "Sound off";
+  }
+  $("enable").onclick = async () => {
+    try { if ("Notification" in window) await Notification.requestPermission(); } catch (e) {}
+    beep(false);                       // also unlocks audio, which browsers block until a click
+    updateEnable();
+  };
+  $("sound").onclick = () => { soundOn = !soundOn; store.set("q-sound", soundOn ? "1" : "0"); if (soundOn) beep(false); updateEnable(); };
+  $("flashClose").onclick = () => $("flash").classList.remove("show");
+
+  // ------------------------------------------------------------ render
+  const pill = s => `<span class="badge b-muted strat">${esc(NAMES[s] || s || "—")}</span>`;
+  const px = v => v == null ? "—" : Number(v).toFixed(2);
+  const now = () => new Date(Date.now() + skew);
+
+  function renderStatic() {
+    const st = data.status || {};
+    const age = st.updated ? (now() - new Date(st.updated)) / 1000 : Infinity;
+    const beat = $("beat");
+    if (st.stopped) { beat.textContent = "bot stopped"; beat.className = "badge b-bad"; }
+    else if (age < 100) { beat.textContent = "bot running"; beat.className = "badge b-good"; }
+    else if (isFinite(age)) { beat.textContent = `no update for ${Math.round(age / 60)} min`; beat.className = "badge b-bad"; }
+    else { beat.textContent = "waiting for bot"; beat.className = "badge b-muted"; }
+    const m = $("mode"); m.textContent = st.mode || "—";
+    m.className = "badge " + (st.mode === "LIVE" ? "b-bad" : st.mode ? "b-info" : "b-muted");
+
+    const pos = st.positions || [];
+    $("positions").innerHTML = pos.length ? pos.map(p => `<tr><td><b>${esc(p.symbol)}</b> <span class="badge ${p.qty < 0 ? "b-bad" : "b-good"}">${p.qty < 0 ? "SHORT" : "LONG"}</span></td>
+      <td>${pill(p.strategy)}</td><td class="r num">${Math.abs(p.qty)}</td><td class="r num">${px(p.last)}</td><td class="r num">${px(p.stop)}</td></tr>`).join("")
+      : `<tr><td colspan="5" class="empty">Flat</td></tr>`;
+
+    const tt = st.trades_today || {};
+    const rows = Object.entries(tt).map(([s, c]) => [s, Object.values(c).reduce((a, b) => a + b, 0)]);
+    $("today").innerHTML = [
+      ["Day", esc(st.day || "—")],
+      ...rows.map(([s, n]) => [pill(s), `<b class="num">${n}</b> trade${n === 1 ? "" : "s"}`]),
+      ["Flatten", st.flatten_at ? tfmt.format(new Date(st.flatten_at)) : "—"],
+      ["Last bar", st.last_bar ? tfmt.format(new Date(st.last_bar)) : "—"],
+    ].map(([k, v]) => `<tr><td class="muted">${k}</td><td class="r">${v}</td></tr>`).join("");
+
+    const evs = (data.events || []).slice().reverse();
+    $("events").innerHTML = evs.length ? evs.map(e => `<div class="ev${lastId !== null && e.id > lastId ? " new" : ""}">
+      <div class="t num">${sfmt.format(new Date(e.ts))}</div>
+      <div><span class="badge ${BADGE[e.level] || "b-muted"}">${esc(e.kind.replace("_", " "))}</span> <span class="ti">${esc(e.title)}</span>
+      <div class="m">${esc(e.message)}</div></div></div>`).join("")
+      : `<div class="empty">No alerts yet. Run <code>python -m quarterly notify-test</code> to try one.</div>`;
+  }
+
+  function renderClock() {
+    const t = now();
+    $("clock").textContent = sfmt.format(t) + " NY";
+    if (!data) return;
+    const ws = ((data.status || {}).windows || []).map(w => ({...w, s: new Date(w.start), e: new Date(w.end)}));
+    const active = ws.find(w => w.s <= t && t < new Date(+w.e + 60000));
+    const next = ws.find(w => w.s > t);
+    const cd = $("countdown");
+    if (active) {
+      cd.textContent = "OPEN"; cd.className = "num now";
+      $("nextLabel").textContent = active.label;
+      $("nextSub").innerHTML = `${pill(active.strategy)} window open until ${tfmt.format(active.e)} NY — an order can go out any minute`;
+    } else if (next) {
+      const sec = Math.max(0, Math.round((next.s - t) / 1000));
+      const h = Math.floor(sec / 3600), mm = Math.floor(sec % 3600 / 60), ss = sec % 60;
+      cd.textContent = (h ? h + ":" + String(mm).padStart(2, "0") : mm) + ":" + String(ss).padStart(2, "0");
+      const lead = Math.max(...((data.status || {}).lead_minutes || [5]));
+      cd.className = "num" + (sec <= 60 ? " now" : sec <= lead * 60 ? " soon" : "");
+      $("nextLabel").textContent = next.label;
+      $("nextSub").innerHTML = `${pill(next.strategy)} from ${tfmt.format(next.s)} NY` +
+        (next.strategy === "nano369" ? " · trades only with a fresh SSMT" : "");
+    } else {
+      cd.textContent = "—"; cd.className = "num";
+      $("nextLabel").textContent = data.status && data.status.updated ? "No more windows today" : "Bot not running";
+      $("nextSub").textContent = data.status && data.status.updated ? "" : "Start it with: python -m quarterly live";
+    }
+    const up = ws.filter(w => new Date(+w.e + 60000) > t);
+    $("schedule").innerHTML = up.length ? up.slice(0, 30).map(w => `<tr><td class="num">${tfmt.format(w.s)}${+w.e !== +w.s ? "–" + tfmt.format(w.e) : ""}</td>
+      <td>${pill(w.strategy)}</td><td class="r muted num">${w.s > t ? "in " + fmtIn(w.s - t) : "open"}</td></tr>`).join("")
+      + (up.length > 30 ? `<tr><td colspan="3" class="muted">+${up.length - 30} more</td></tr>` : "")
+      : `<tr><td class="empty">Nothing left today</td></tr>`;
+  }
+  const fmtIn = ms => { const m = Math.ceil(ms / 60000); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`; };
+
+  // ------------------------------------------------------------ poll
+  async function poll() {
+    try {
+      const r = await fetch("/api/status", {cache: "no-store"});
+      data = await r.json();
+      if (data.server_time) skew = new Date(data.server_time) - Date.now();
+      const evs = data.events || [];
+      const maxId = evs.reduce((a, e) => Math.max(a, e.id), 0);
+      if (lastId !== null && maxId < lastId) lastId = maxId;      // events file was reset
+      if (lastId !== null) evs.filter(e => e.id > lastId && e.alert).forEach(alertFor);
+      renderStatic();
+      lastId = lastId === null ? maxId : Math.max(lastId, maxId);
+    } catch (e) {
+      $("beat").textContent = "dashboard server down"; $("beat").className = "badge b-bad";
+    }
+  }
+  updateEnable();
+  poll(); setInterval(poll, 2000);
+  renderClock(); setInterval(renderClock, 1000);
+})();
+</script>
+</body>
+</html>

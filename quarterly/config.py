@@ -13,8 +13,10 @@ from config import CONFIG_DIR, PROJECT_ROOT
 SMT_FROM = ("session_start", "session_q3", "window_start")
 TDO_FALLBACKS = ("last_close_before_midnight", "skip_day", "first_premarket_bar")
 FEEDS = ("iex", "sip", "boats")
-STRATEGIES = ("nyopen", "triad930", "q3", "silverbullet")   # nyopen: NY open v2; triad930: 9:30 manipulation;
-                                                             # q3: Q3-of-Q3; silverbullet: silver bullet models
+STRATEGIES = ("nyopen", "triad930", "q3", "silverbullet", "nano369", "aligned")   # nyopen: NY open v2; triad930: 9:30
+                                                             # manipulation; q3: Q3-of-Q3; silverbullet: silver
+                                                             # bullet models; nano369: nano 3/6/9 quarters + SSMT
+CYCLES = ("nano", "micro", "90m")
 STOP_MODES = ("day", "window")
 PICKS = ("tightest_stop", "widest_stop", "all")
 
@@ -149,6 +151,105 @@ class SilverBulletConfig:
             raise ValueError("silverbullet fvg_minutes 5/15, stop_buffer >= 0, min_rr >= 0, max_trades_per_day >= 1")
 
 
+@dataclass(frozen=True)
+class Nano369Config:
+    """Nano 3/6/9 quarters with a higher-cycle SSMT narrative (strategy: nano369); see quarterly/nano369.py."""
+    symbol: str = "QQQ"                            # traded
+    partner: str = "SPY"                           # SSMT partner
+    align: "tuple[str, ...]" = ("nano", "micro", "90m")   # cycles whose label must reduce to 3/6/9
+    narrative: str = "micro"                       # cycle whose confirmed SSMT sets the direction
+    fresh_quarters: float = 2.0                    # narrative SSMT no older than this many of its quarters
+    exit_at: str = "micro"                         # close at the end of this quarter (nano | micro | 90m)
+    stop_buffer: float = 0.0                       # $ beyond the previous nano quarter's high/low
+    target_rr: float = 0.0                         # >0: fixed target at this reward:risk; 0: quarter-end exit only
+    allow_longs: bool = True
+    allow_shorts: bool = True
+    # Entry hours (NY). Live data before 09:30 / after 16:00 comes from feeds delayed 16 minutes on the free
+    # plan, too late for 5.6-minute quarters. None for both: all hours (backtest only).
+    entry_start: "Optional[tuple[int, int]]" = (9, 30)
+    entry_end: "Optional[tuple[int, int]]" = (15, 45)
+    max_trades_per_day: int = 40
+    flat_at: "Optional[tuple[int, int]]" = (15, 55)
+    # Own sizing, so its tight stops never take the buying power nyopen / silverbullet need
+    risk_pct: float = 0.25                         # % of equity risked per trade
+    max_leverage: float = 0.5                      # position value <= this x equity
+    # Stay flat around these strategies' entries (nyopen entry_times, silverbullet macro windows): a trade is
+    # only taken when it is due to end (exit_at quarter end) before the next such window opens.
+    avoid: "tuple[str, ...]" = ("nyopen", "silverbullet")
+
+    def __post_init__(self) -> None:
+        if any(s not in ("nyopen", "silverbullet") for s in self.avoid):
+            raise ValueError("nano369 avoid must be among nyopen, silverbullet")
+        if self.risk_pct <= 0 or self.max_leverage <= 0:
+            raise ValueError("nano369 risk_pct and max_leverage must be > 0")
+        if not self.align or any(c not in CYCLES for c in self.align):
+            raise ValueError(f"nano369 align must be among {CYCLES}")
+        if self.narrative not in ("micro", "90m", "session"):
+            raise ValueError("nano369 narrative must be micro, 90m or session")
+        if self.exit_at not in CYCLES:
+            raise ValueError(f"nano369 exit_at must be one of {CYCLES}")
+        if (self.entry_start is None) != (self.entry_end is None):
+            raise ValueError("nano369 entry_start and entry_end are both set or both null")
+        if self.fresh_quarters <= 0 or self.stop_buffer < 0 or self.target_rr < 0 or self.max_trades_per_day < 1:
+            raise ValueError("nano369 fresh_quarters > 0, stop_buffer >= 0, target_rr >= 0, max_trades_per_day >= 1")
+        if self.symbol == self.partner:
+            raise ValueError("nano369 symbol and partner must differ")
+
+
+@dataclass(frozen=True)
+class AlignedConfig:
+    """Aligned-quarter SSMT across the group (strategy: aligned); see quarterly/aligned.py."""
+    cycle: str = "micro"                           # SSMT cycle: nano | micro | 90m
+    sessions: "tuple[int, ...]" = (3,)             # 1 Asia, 2 London, 3 NY, 4 PM (live: NY only, see aligned.py)
+    trade: "tuple[str, ...]" = ("QQQ", "SPY", "DIA")   # markets entered on a signal (one trade each per window)
+    target_rr: float = 1.0
+    stop_buffer: float = 0.0
+    allow_longs: bool = True
+    allow_shorts: bool = True
+    pick: str = "all"                              # all: every market in `trade` | widest_stop: only the one
+                                                   # whose stop is the largest % of its price
+    open_0730_filter: bool = False                 # shorts only above that market's 07:30 open, longs only below
+    exit_by: "tuple[tuple[int, int], ...]" = ((9, 28), (10, 19))   # close at the first of these after entry
+    max_trades_per_day: int = 1                    # per market
+    flat_at: "Optional[tuple[int, int]]" = (15, 55)
+    risk_pct: float = 0.25                         # own sizing, per market
+    max_leverage: float = 0.5
+
+    def __post_init__(self) -> None:
+        if self.cycle not in CYCLES:
+            raise ValueError(f"aligned cycle must be one of {CYCLES}")
+        if not self.sessions or any(s not in (1, 2, 3, 4) for s in self.sessions):
+            raise ValueError("aligned sessions must be among 1, 2, 3, 4")
+        if not self.trade or self.target_rr <= 0 or self.stop_buffer < 0 or self.max_trades_per_day < 1:
+            raise ValueError("aligned: trade non-empty, target_rr > 0, stop_buffer >= 0, max_trades_per_day >= 1")
+        if self.pick not in ("all", "widest_stop"):
+            raise ValueError("aligned pick must be 'all' or 'widest_stop'")
+        if self.risk_pct <= 0 or self.max_leverage <= 0:
+            raise ValueError("aligned risk_pct and max_leverage must be > 0")
+
+
+@dataclass(frozen=True)
+class NotificationsConfig:
+    """Trade alerts from the live bot and the status file the dashboard reads (python -m quarterly dashboard)."""
+    enabled: bool = True
+    lead_minutes: "tuple[int, ...]" = (5, 1)         # heads-up this many minutes before an entry window opens
+    heads_up: "tuple[str, ...]" = ("nyopen", "silverbullet", "aligned", "nano369")   # nano369: only with a fresh SSMT
+    desktop: bool = True                              # macOS notification centre (osascript)
+    sound: str = "Glass"                              # macOS sound name; "" for silent
+    webhook: bool = False                             # also post to ALERT_WEBHOOK_URL (Slack / Discord)
+    status_file: str = "logs/quarterly_status.json"
+    events_file: str = "logs/quarterly_events.jsonl"
+    dashboard_host: str = "127.0.0.1"                 # local only
+    dashboard_port: int = 8060
+
+    def __post_init__(self) -> None:
+        if any(int(m) < 1 for m in self.lead_minutes):
+            raise ValueError("notifications lead_minutes must be whole minutes >= 1")
+        bad = set(self.heads_up) - set(STRATEGIES)
+        if bad:
+            raise ValueError(f"notifications heads_up: unknown strategies {sorted(bad)}")
+
+
 @dataclass
 class QuarterlyConfig:
     strategy: str = "triad930"
@@ -157,6 +258,9 @@ class QuarterlyConfig:
     triad: TriadConfig = field(default_factory=TriadConfig)
     nyopen: NyOpenConfig = field(default_factory=NyOpenConfig)
     silverbullet: SilverBulletConfig = field(default_factory=SilverBulletConfig)
+    nano369: Nano369Config = field(default_factory=Nano369Config)
+    aligned: AlignedConfig = field(default_factory=AlignedConfig)
+    notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
     session_start_hour: int = 7
     pairs: List[Pair] = field(default_factory=list)
     tdo_fallback: str = "skip_day"
@@ -263,11 +367,33 @@ def load_config(path: Optional[Path] = None, env: Optional[Dict[str, str]] = Non
         sb["macros"] = tuple((int(a), int(b)) for a, b in sb["macros"])
     if sb.get("flat_at") is not None:
         sb["flat_at"] = _hhmm(sb["flat_at"])
+    n9 = dict(raw.pop("nano369", None) or {})
+    for k in ("align", "avoid"):
+        if k in n9:
+            n9[k] = tuple(n9[k] or ())
+    for k in ("entry_start", "entry_end", "flat_at"):
+        if n9.get(k) is not None:
+            n9[k] = _hhmm(n9[k])
+    al = dict(raw.pop("aligned", None) or {})
+    for k in ("sessions", "trade"):
+        if k in al:
+            al[k] = tuple(al[k] or ())
+    if "exit_by" in al:
+        al["exit_by"] = tuple(_hhmm(t) for t in al["exit_by"] or ())
+    if al.get("flat_at") is not None:
+        al["flat_at"] = _hhmm(al["flat_at"])
+    nt = dict(raw.pop("notifications", None) or {})
+    for k in ("lead_minutes", "heads_up"):
+        if k in nt:
+            nt[k] = tuple(nt[k] or ())
     strategies = tuple(raw.get("strategies") or [raw.get("strategy", "triad930")])
     cfg = QuarterlyConfig(
         strategy=strategies[0],
         strategies=strategies,
         silverbullet=SilverBulletConfig(**sb),
+        nano369=Nano369Config(**n9),
+        aligned=AlignedConfig(**al),
+        notifications=NotificationsConfig(**nt),
         triad=triad,
         nyopen=NyOpenConfig(**ny),
         session_start_hour=int(raw.get("session_start_hour", 7)),

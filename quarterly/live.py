@@ -32,6 +32,7 @@ from monitoring.logger import get_logger
 from quarterly.config import QuarterlyConfig
 from quarterly.data import MinuteBars, empty_frame, iter_minutes
 from quarterly.execution import Executor, bracket_prices
+from quarterly.notify import Notifier, describe
 from quarterly.signals import LONG, SHORT
 from quarterly.timemodel import NY, session_times, trading_day
 from quarterly.triad import make_engine
@@ -44,7 +45,8 @@ STALE_SIGNAL_SECONDS = 150          # never act on an entry from a bar older tha
 # (2026-10-22). If a closed bar's close is beyond the stop by this fraction, close at market ourselves.
 BACKUP_STOP_TOLERANCE = 0.0005
 BACKUP_STOP_MAX_BAR_AGE = 180       # seconds: only judge on a recent bar
-QUIET_LOGGERS = ("quarterly.signals", "quarterly.triad", "quarterly.nyopen", "quarterly.silverbullet")
+QUIET_LOGGERS = ("quarterly.signals", "quarterly.triad", "quarterly.nyopen", "quarterly.silverbullet",
+                 "quarterly.nano369", "quarterly.aligned")
 
 
 @contextmanager
@@ -63,8 +65,10 @@ def quiet():
 
 class QuarterlyBot:
     def __init__(self, cfg: QuarterlyConfig, credentials: Dict, client=None, bars: Optional[MinuteBars] = None,
-                 now_fn=None):
+                 now_fn=None, notifier: Optional[Notifier] = None):
         self.cfg = cfg
+        self.notify = notifier or Notifier.disabled()     # alerts + dashboard status; never affects trading
+        self.mode = "?"
         self.creds = credentials
         self.client = client
         self.bars = bars
@@ -96,6 +100,7 @@ class QuarterlyBot:
         self.executors = {s: Executor(sub_config(self.cfg, s), self.client) for s in self.cfg.strategies}
         self.executor = self.executors[self.cfg.strategies[0]]
         mode = "DRY RUN" if self.cfg.dry_run else "PAPER" if self.client.paper else "LIVE"
+        self.mode = mode
         log.warning("quarterly strategy starting", extra={**info, "mode": mode, "strategy": self.cfg.strategy,
                                                           "strategies": list(self.cfg.strategies),
                                                           "symbols": self.cfg.symbols,
@@ -210,7 +215,9 @@ class QuarterlyBot:
                     continue
                 strat = dec.strategy if dec.strategy in self.executors else self.cfg.strategy
                 n = self._sub(strat).days[dec.symbol].trades + 1
+                self._notify_entry(dec, strat, now)
                 outcome = self.executors[strat].execute(dec, self.engine.day, n)
+                self._notify_outcome(dec, strat, outcome, now)
                 if outcome.counts_as_trade():
                     if hasattr(self.engine, "owner"):
                         self.engine.record_trade(dec.symbol, strat)
@@ -237,6 +244,8 @@ class QuarterlyBot:
                 self.executor.flatten([sym], reason=reason)
                 self.positions.pop(sym, None)
                 self.stops.pop(sym, None)
+                self.notify.event("exit", f"Opted out of {sym}", f"Closing {qty:g} {sym} at market: {reason}",
+                                  self.now_fn(), {"symbol": sym, "qty": qty, "reason": reason})
 
     def enforce_stops(self, now: pd.Timestamp) -> None:
         """Backup stop: close at market when the last closed bar finished beyond the bracket stop."""
@@ -259,6 +268,9 @@ class QuarterlyBot:
                 self.executor.flatten([sym], reason="backup stop")
                 self.positions.pop(sym, None)
                 self.stops.pop(sym, None)
+                self.notify.event("exit", f"Backup stop: {sym} closed", f"Broker stop {stop:.2f} did not fill; "
+                                  f"closed {qty:g} {sym} at market (last close {close:.2f})", now,
+                                  {"symbol": sym, "qty": qty, "stop": stop, "close": close})
 
     def maybe_flatten(self, now: pd.Timestamp) -> None:
         flat = self.engine.flatten_at
@@ -266,7 +278,72 @@ class QuarterlyBot:
             return
         if now >= flat and trading_day(now) == self.engine.day and self.flattened_day != self.engine.day:
             self.flattened_day = self.engine.day
-            self.executor.flatten(self.cfg.symbols)
+            closed = self.executor.flatten(self.cfg.symbols)
+            if closed:
+                self.notify.event("exit", "Flatten time", f"Closed {', '.join(closed)} at {flat:%H:%M}", now,
+                                  {"symbols": closed})
+
+    # ------------------------------------------------------- notifications
+    def _notify_entry(self, dec, strat: str, now: pd.Timestamp) -> None:
+        try:
+            title, msg, details = describe(dec, strat)
+            self.notify.event("entering", title, msg + " - order going out now", now, details)
+        except Exception:
+            log.exception("entry notification failed")
+
+    def _notify_outcome(self, dec, strat: str, outcome, now: pd.Timestamp) -> None:
+        try:
+            _, _, details = describe(dec, strat)
+            details.update(qty=outcome.qty, order_id=outcome.order_id, status=outcome.status)
+            side = details["side"]
+            if outcome.status == "submitted":
+                self.notify.event("filled", f"{side} {outcome.qty} {dec.symbol} sent ({strat})",
+                                  f"Bracket order submitted: stop {details['stop']:.2f}, target {details['target']:.2f}",
+                                  now, details)
+            elif outcome.status == "dry_run":
+                self.notify.event("dry_run", f"DRY RUN {side} {outcome.qty} {dec.symbol} ({strat})",
+                                  "Order logged, not sent", now, details)
+            else:
+                self.notify.event(outcome.status, f"{side} {dec.symbol} {outcome.status} ({strat})",
+                                  outcome.reason or outcome.status, now, details)
+        except Exception:
+            log.exception("outcome notification failed")
+
+    def tick_notifications(self, now: Optional[pd.Timestamp] = None) -> None:
+        """Heads-up alerts for windows about to open, then the dashboard's status file."""
+        try:
+            now = now if now is not None else self.now_fn()
+            day = self.engine.day or trading_day(now)
+            self.notify.heads_up(self.cfg, day, now, self.engine)
+            self.notify.write_status(self.status(now))
+        except Exception:
+            log.exception("notification tick failed")
+
+    def status(self, now: pd.Timestamp) -> Dict:
+        day = self.engine.day or trading_day(now)
+        windows = self.notify.windows(self.cfg, day)
+        last = {}
+        if not self.day_bars.empty:
+            for sym, row in self.day_bars.sort_values("ts").groupby("symbol").last().iterrows():
+                last[sym] = {"close": float(row["close"]), "ts": str(row["ts"])}
+        counts = {}
+        try:
+            counts = self._counts()
+        except Exception:
+            pass
+        return {
+            "updated": now.isoformat(), "day": str(day), "mode": self.mode, "loop_seconds": 60,
+            "strategies": list(self.cfg.strategies), "symbols": list(self.cfg.symbols),
+            "last_bar": str(self.last_bar) if self.last_bar is not None else None,
+            "positions": [{"symbol": s, "qty": q, "stop": self.stops.get(s),
+                           "strategy": getattr(self.engine, "owner", {}).get(s),
+                           "last": last.get(s, {}).get("close")} for s, q in self.positions.items() if q],
+            "trades_today": counts, "prices": last,
+            "windows": [w.as_dict() for w in windows if w.end + pd.Timedelta(minutes=1) >= now],
+            "windows_today": len(windows),
+            "flatten_at": str(self.engine.flatten_at) if self.engine.flatten_at is not None else None,
+            "lead_minutes": list(self.notify.nc.lead_minutes),
+        }
 
     # ---------------------------------------------------------------- loop
     def run(self) -> None:
@@ -279,6 +356,9 @@ class QuarterlyBot:
         self.connect()
         self.rebuild()
         log.info("quarterly strategy online")
+        self.notify.event("online", f"Bot online ({self.mode})", "Strategies: " + ", ".join(self.cfg.strategies),
+                          self.now_fn(), alert=False)
+        self.tick_notifications()
         while not self.stop_event.is_set():
             now = self.now_fn()
             # floor in UTC: in NY time the repeated hour of the autumn DST change is ambiguous and floor() raises
@@ -287,6 +367,11 @@ class QuarterlyBot:
                 break
             try:
                 self.step()
-            except Exception:
+            except Exception as exc:
                 log.exception("quarterly step failed; will retry next minute")
+                self.notify.error(f"{type(exc).__name__}: {exc}"[:300], self.now_fn())
+            self.tick_notifications()
         log.info("quarterly strategy stopped (open positions keep their bracket orders)")
+        self.notify.event("offline", "Bot stopped", "Open positions keep their bracket orders", self.now_fn(),
+                          alert=False)
+        self.notify.write_status({**self.status(self.now_fn()), "stopped": True})

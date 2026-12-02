@@ -280,14 +280,24 @@ def make_engine(cfg: QuarterlyConfig, verbose: bool = True):
         from quarterly.silverbullet import SilverBulletEngine
 
         return SilverBulletEngine(cfg, verbose=verbose)
+    if cfg.strategy == "nano369":
+        from quarterly.nano369 import Nano369Engine
+
+        return Nano369Engine(cfg, verbose=verbose)
+    if cfg.strategy == "aligned":
+        from quarterly.aligned import AlignedEngine
+
+        return AlignedEngine(cfg, verbose=verbose)
     return TriadEngine(cfg, verbose=verbose)
 
 
 def strategy_label(cfg: QuarterlyConfig) -> str:
     if len(cfg.strategies) > 1:
-        names = {"q3": "Q3-of-Q3", "nyopen": "NY open v2", "silverbullet": "Silver bullet", "triad930": "Triad 9:30"}
+        names = {"q3": "Q3-of-Q3", "nyopen": "NY open v2", "silverbullet": "Silver bullet", "triad930": "Triad 9:30",
+                 "nano369": "Nano 3/6/9", "aligned": "Aligned SSMT"}
         return " + ".join(names[s] for s in cfg.strategies)
-    return {"q3": "Q3-of-Q3", "nyopen": "NY open v2", "silverbullet": "Silver bullet"}.get(cfg.strategy, "Triad 9:30 manipulation")
+    return {"q3": "Q3-of-Q3", "nyopen": "NY open v2", "silverbullet": "Silver bullet",
+            "nano369": "Nano 3/6/9", "aligned": "Aligned SSMT"}.get(cfg.strategy, "Triad 9:30 manipulation")
 
 
 def chart_spans(cfg: QuarterlyConfig, day: date) -> "tuple[tuple[pd.Timestamp, pd.Timestamp], tuple[pd.Timestamp, pd.Timestamp]]":
@@ -305,5 +315,15 @@ def chart_spans(cfg: QuarterlyConfig, day: date) -> "tuple[tuple[pd.Timestamp, p
         first = clock(day, sc.sessions[0])
         last = clock(day, sc.sessions[-1]) + pd.Timedelta(minutes=max(b for _, b in sc.macros))
         return (first, last), (first - pd.Timedelta(hours=2), clock(day, sc.flat_at or (16, 0)))
+    if cfg.strategy == "nano369":
+        nc = cfg.nano369
+        if nc.entry_start is None:
+            start = clock(day, (0, 0)) - pd.Timedelta(hours=6)
+            return (start, start + pd.Timedelta(days=1)), (start, start + pd.Timedelta(days=1))
+        return ((clock(day, nc.entry_start), clock(day, nc.entry_end)),
+                (clock(day, nc.entry_start), clock(day, nc.flat_at or (16, 0))))
+    if cfg.strategy == "aligned":
+        st = clock(day, (9, 45))
+        return (st, st + pd.Timedelta(minutes=22, seconds=30)), (clock(day, (9, 0)), clock(day, (10, 30)))
     tc = cfg.triad
     return (clock(day, tc.window_start), clock(day, tc.window_end)), (clock(day, tc.range_start), clock(day, tc.flat_at))

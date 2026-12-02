@@ -23,7 +23,17 @@ from quarterly.signals import SHORT, Decision
 log = get_logger(__name__)
 
 ORDER_PREFIX = "qt3"
-PREFIXES = {"q3": ORDER_PREFIX, "triad930": "qt930", "nyopen": "qtny", "silverbullet": "qtsb"}
+PREFIXES = {"q3": ORDER_PREFIX, "triad930": "qt930", "nyopen": "qtny", "silverbullet": "qtsb", "nano369": "qtn9", "aligned": "qtal"}
+
+
+def sizing(cfg: QuarterlyConfig) -> "tuple[float, float]":
+    """(risk % of equity per trade, max position value as a multiple of equity) for cfg.strategy.
+    nano369 has its own, smaller figures; every other strategy uses the shared risk_pct / max_leverage."""
+    if cfg.strategy == "nano369":
+        return cfg.nano369.risk_pct, min(cfg.max_leverage, cfg.nano369.max_leverage)
+    if cfg.strategy == "aligned":
+        return cfg.aligned.risk_pct, min(cfg.max_leverage, cfg.aligned.max_leverage)
+    return cfg.risk_pct, cfg.max_leverage
 
 
 def position_size(equity: float, risk_pct: float, risk_per_share: float) -> int:
@@ -146,11 +156,12 @@ class Executor:
             return self._skip(dec, f"cannot short {sym}: shortable={a['shortable']} easy_to_borrow={a['easy_to_borrow']}")
         acct = self.client.get_account()
         equity = float(acct["equity"])
-        risk_qty = position_size(equity, self.cfg.risk_pct, dec.risk_per_share)
-        max_notional = BP_HEADROOM * min(float(acct.get("buying_power") or 0.0), self.cfg.max_leverage * equity)
+        risk_pct, leverage = sizing(self.cfg)
+        risk_qty = position_size(equity, risk_pct, dec.risk_per_share)
+        max_notional = BP_HEADROOM * min(float(acct.get("buying_power") or 0.0), leverage * equity)
         qty = capped_size(risk_qty, dec.entry, max_notional)
         if qty <= 0:
-            return self._skip(dec, f"size 0 shares (equity ${equity:,.0f}, risk {self.cfg.risk_pct}% , "
+            return self._skip(dec, f"size 0 shares (equity ${equity:,.0f}, risk {risk_pct}% , "
                                    f"${dec.risk_per_share:.4f}/share, max position ${max_notional:,.0f})")
         if qty < risk_qty:
             log.warning("position capped by buying power", extra={

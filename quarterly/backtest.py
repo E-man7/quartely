@@ -15,6 +15,7 @@ per share planned at the signal.
 """
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import asdict, dataclass
 from typing import Dict, List, Optional
 
@@ -23,7 +24,7 @@ import pandas as pd
 
 from quarterly.config import QuarterlyConfig
 from quarterly.data import iter_minutes
-from quarterly.execution import BP_HEADROOM, bracket_prices, capped_size, position_size
+from quarterly.execution import BP_HEADROOM, bracket_prices, capped_size, position_size, sizing
 from quarterly.signals import SHORT, Bar, Decision
 from quarterly.triad import make_engine
 from quarterly.timemodel import trading_day
@@ -72,6 +73,12 @@ class Backtester:
         self.opt_out_next: set = set()
         self.trades: List[Trade] = []
         self.decisions: List[Decision] = []
+
+    def _cfg_of(self, dec: Decision) -> QuarterlyConfig:
+        """The config of the strategy behind a decision (several strategies: its own sizing)."""
+        strat = dec.strategy or self.cfg.strategy
+        return self.cfg if strat == self.cfg.strategy and len(self.cfg.strategies) == 1 else \
+            dataclasses.replace(self.cfg, strategy=strat, strategies=(strat,))
 
     def _close(self, t: Trade, ts: pd.Timestamp, price: float, reason: str) -> None:
         sign = -1 if t.side == SHORT else 1
@@ -123,8 +130,9 @@ class Backtester:
                 if dec.action is None:
                     continue
                 self.decisions.append(dec)
-                qty = capped_size(position_size(self.equity, self.cfg.risk_pct, dec.risk_per_share), dec.entry,
-                                  BP_HEADROOM * self.cfg.max_leverage * self.equity)
+                risk_pct, leverage = sizing(self._cfg_of(dec))
+                qty = capped_size(position_size(self.equity, risk_pct, dec.risk_per_share), dec.entry,
+                                  BP_HEADROOM * leverage * self.equity)
                 if qty <= 0:
                     continue
                 stop, target = bracket_prices(dec.action, dec.stop, dec.target)
