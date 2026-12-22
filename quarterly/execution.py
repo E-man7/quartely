@@ -10,6 +10,7 @@ today's trades.
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Dict, List, Optional
@@ -23,7 +24,19 @@ from quarterly.signals import SHORT, Decision
 log = get_logger(__name__)
 
 ORDER_PREFIX = "qt3"
-PREFIXES = {"q3": ORDER_PREFIX, "triad930": "qt930", "nyopen": "qtny", "silverbullet": "qtsb", "nano369": "qtn9", "aligned": "qtal"}
+# Flatten: cancelling a bracket's legs is asynchronous at Alpaca, and until they are cancelled they hold the shares,
+# so a close sent straight after the cancel is rejected ("insufficient qty available", 2026-12-07: the target leg
+# took 12 s to cancel). Wait up to CANCEL_WAIT_SECONDS for every leg to finish before closing.
+CANCEL_WAIT_SECONDS = 30.0
+CANCEL_POLL_SECONDS = 0.5
+DONE = ("filled", "canceled", "cancelled", "expired", "rejected", "done_for_day", "replaced")
+
+
+def order_status(o) -> str:
+    return str(getattr(o.status, "value", o.status)).lower()
+
+
+PREFIXES = {"q3": ORDER_PREFIX, "triad930": "qt930", "nyopen": "qtny", "silverbullet": "qtsb", "nano369": "qtn9", "aligned": "qtal", "pmsb": "qtpm", "ssmt945": "qtms"}
 
 
 def sizing(cfg: QuarterlyConfig) -> "tuple[float, float]":
@@ -33,6 +46,10 @@ def sizing(cfg: QuarterlyConfig) -> "tuple[float, float]":
         return cfg.nano369.risk_pct, min(cfg.max_leverage, cfg.nano369.max_leverage)
     if cfg.strategy == "aligned":
         return cfg.aligned.risk_pct, min(cfg.max_leverage, cfg.aligned.max_leverage)
+    if cfg.strategy == "pmsb":
+        return cfg.pmsb.risk_pct, min(cfg.max_leverage, cfg.pmsb.max_leverage)
+    if cfg.strategy == "ssmt945":
+        return cfg.ssmt945.risk_pct, min(cfg.max_leverage, cfg.ssmt945.max_leverage)
     return cfg.risk_pct, cfg.max_leverage
 
 
@@ -96,9 +113,11 @@ class Outcome:
 
 
 class Executor:
-    def __init__(self, cfg: QuarterlyConfig, client):
+    def __init__(self, cfg: QuarterlyConfig, client, sleep=time.sleep, clock=time.monotonic):
         self.cfg = cfg
         self.client = client                 # broker.alpaca_client.AlpacaClient
+        self._sleep, self._clock = sleep, clock
+        self.unflattened: List[str] = []     # symbols the last flatten() could not close
         self._assets: Dict[str, Dict[str, Any]] = {}
         self.prefix = PREFIXES[cfg.strategy]
 
@@ -210,21 +229,56 @@ class Executor:
         return Outcome(dec.symbol, "skipped", reason)
 
     def flatten(self, symbols: List[str], reason: str = "strategy flatten time") -> List[str]:
-        """Close this strategy's open positions: cancel their bracket legs first (they reserve the shares)."""
+        """Close this strategy's open positions. Their bracket legs reserve the shares, so they are cancelled
+        first and the close goes out only once the broker confirms every leg is done. Returns the symbols
+        closed (or found already flat); any still held are left in self.unflattened for the caller to retry."""
         held = self.positions()
-        closed = []
+        closed: List[str] = []
+        self.unflattened = []
         for sym in symbols:
             if sym not in held:
                 continue
             if self.cfg.dry_run:
                 log.warning("DRY RUN: would close position", extra={"symbol": sym, "qty": held[sym]})
                 continue
-            for o in self.client.open_orders(sym):
-                for leg in [o] + list(getattr(o, "legs", None) or []):
-                    status = str(getattr(leg.status, "value", leg.status)).lower()
-                    if status not in ("filled", "canceled", "cancelled", "expired", "rejected"):
-                        self.client.cancel(str(leg.id))
-            self.client.close_position(sym)
+            try:
+                if not self._cancel_and_wait(sym):
+                    log.error("position not closed: bracket legs still open", extra={
+                        "symbol": sym, "qty": held[sym], "reason": reason, "waited_s": CANCEL_WAIT_SECONDS})
+                    self.unflattened.append(sym)
+                    continue
+                if sym not in self.positions():         # a leg filled before its cancel landed: already flat
+                    log.warning("position already closed by its bracket", extra={"symbol": sym, "reason": reason})
+                    closed.append(sym)
+                    continue
+                self.client.close_position(sym)
+            except Exception as exc:
+                log.error("position close failed", extra={"symbol": sym, "qty": held[sym], "reason": reason,
+                                                          "error": str(exc)})
+                self.unflattened.append(sym)
+                continue
             closed.append(sym)
             log.warning("position closed", extra={"symbol": sym, "qty": held[sym], "reason": reason})
         return closed
+
+    def _cancel_and_wait(self, sym: str) -> bool:
+        """Cancel every open order and bracket leg on sym; True once the broker reports all of them done."""
+        pending = []
+        for o in self.client.open_orders(sym):
+            for leg in [o] + list(getattr(o, "legs", None) or []):
+                if order_status(leg) in DONE:
+                    continue
+                try:
+                    self.client.cancel(str(leg.id))
+                except Exception as exc:                # e.g. it filled meanwhile: the wait below sees that
+                    log.warning("cancel failed", extra={"symbol": sym, "order": str(leg.id), "error": str(exc)})
+                pending.append(str(leg.id))
+        deadline = self._clock() + CANCEL_WAIT_SECONDS
+        while pending:
+            pending = [i for i in pending if order_status(self.client.get_order(i)) not in DONE]
+            if not pending:
+                break
+            if self._clock() >= deadline:
+                return False
+            self._sleep(CANCEL_POLL_SECONDS)
+        return True

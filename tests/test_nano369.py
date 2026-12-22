@@ -103,7 +103,7 @@ def test_backtest_exits_at_the_micro_quarter_end():
 
 def test_config_and_factory():
     c = load_config(env={})
-    assert c.strategies == ("nyopen", "silverbullet", "aligned", "nano369")    # last: the others win a same-minute clash
+    assert "nano369" not in c.strategies                                        # off since 2026-12-17
     assert c.nano369.risk_pct == 0.25 and c.nano369.max_leverage == 0.5
     assert c.nano369.align == ("nano", "micro", "90m") and c.nano369.entry_start == (9, 30)
     assert isinstance(make_engine(dataclasses.replace(c, strategy="nano369", strategies=("nano369",))), Nano369Engine)
@@ -140,6 +140,7 @@ def test_own_sizing_leaves_the_other_strategies_untouched():
 def test_runs_beside_nyopen_and_silverbullet():
     from quarterly.multi import MultiEngine
     c = load_config(env={})
+    c = dataclasses.replace(c, strategies=c.strategies + ("nano369",))        # last: the others win a same-minute clash
     m = make_engine(c, verbose=False)
-    assert isinstance(m, MultiEngine) and list(m.engines) == ["nyopen", "silverbullet", "aligned", "nano369"]
+    assert isinstance(m, MultiEngine) and list(m.engines) == ["nyopen", "silverbullet", "aligned", "pmsb", "ssmt945", "nano369"]
     assert isinstance(m.engines["nano369"], Nano369Engine)

@@ -22,11 +22,21 @@ def notifier(tmp_path, **kw) -> Notifier:
 
 @pytest.fixture
 def live_cfg():
-    return load_config()       # config/quarterly.yaml: nyopen, silverbullet, nano369
+    return load_config()       # config/quarterly.yaml: nyopen, silverbullet, aligned
 
 
-def test_entry_windows_match_strategy_times(live_cfg):
-    ws = entry_windows(live_cfg, DAY)
+@pytest.fixture
+def nano_cfg(live_cfg):
+    """The live config with nano369 switched back on (off since 2026-12-17)."""
+    return dataclasses.replace(live_cfg, strategies=live_cfg.strategies + ("nano369",))
+
+
+def test_live_config_has_no_nano_windows(live_cfg):
+    assert not [w for w in entry_windows(live_cfg, DAY) if w.strategy == "nano369"]
+
+
+def test_entry_windows_match_strategy_times(nano_cfg):
+    ws = entry_windows(nano_cfg, DAY)
     by = {s: [w for w in ws if w.strategy == s] for s in ("nyopen", "silverbullet", "nano369")}
     assert [(w.start, w.end) for w in by["nyopen"]] == [(ny(DAY, "09:30"), ny(DAY, "09:30"))]
     # bars closing in (S+20, S+40] and (S+50, S+70]: first possible order on the bar closing at S+21
@@ -39,19 +49,19 @@ def test_entry_windows_match_strategy_times(live_cfg):
     assert ws == sorted(ws, key=lambda w: (w.start, w.strategy))
 
 
-def test_nano_windows_are_the_quarters_nano369_would_judge(live_cfg):
+def test_nano_windows_are_the_quarters_nano369_would_judge(nano_cfg):
     """Every quarter the engine says is in hours, clash-free and 3/6/9 is a window, and nothing else."""
     from quarterly.multi import sub_config
     from quarterly.nano369 import Nano369Engine, is369, labels, quarter_key
 
-    eng = Nano369Engine(sub_config(live_cfg, "nano369"), verbose=False)
+    eng = Nano369Engine(sub_config(nano_cfg, "nano369"), verbose=False)
     expect, ts = [], ny(DAY, "09:00")
     while ts < ny(DAY, "16:00"):
         if quarter_key("nano", ts) != quarter_key("nano", ts - pd.Timedelta(minutes=1)) and eng.in_hours(ts) \
-                and not eng.clashes(ts) and all(is369(labels(ts)[lv]) for lv in live_cfg.nano369.align):
+                and not eng.clashes(ts) and all(is369(labels(ts)[lv]) for lv in nano_cfg.nano369.align):
             expect.append(ts)
         ts += pd.Timedelta(minutes=1)
-    assert [w.start for w in entry_windows(live_cfg, DAY) if w.strategy == "nano369"] == expect
+    assert [w.start for w in entry_windows(nano_cfg, DAY) if w.strategy == "nano369"] == expect
 
 
 def test_heads_up_once_per_lead(tmp_path, live_cfg):
@@ -72,9 +82,10 @@ def test_heads_up_late_start_sends_only_the_nearest(tmp_path, live_cfg):
     assert len(sent) == 1 and "in 1 min" in sent[0]["title"]
 
 
-def test_nano_heads_up_needs_a_fresh_ssmt(tmp_path, live_cfg):
+def test_nano_heads_up_needs_a_fresh_ssmt(tmp_path, nano_cfg):
     from types import SimpleNamespace
 
+    live_cfg = nano_cfg
     w = next(w for w in entry_windows(live_cfg, DAY) if w.strategy == "nano369")
     before = w.start - pd.Timedelta(minutes=1) + pd.Timedelta(seconds=5)
     sub = SimpleNamespace(narr=SimpleNamespace(last_event=None), nc=live_cfg.nano369)

@@ -13,7 +13,7 @@ from config import CONFIG_DIR, PROJECT_ROOT
 SMT_FROM = ("session_start", "session_q3", "window_start")
 TDO_FALLBACKS = ("last_close_before_midnight", "skip_day", "first_premarket_bar")
 FEEDS = ("iex", "sip", "boats")
-STRATEGIES = ("nyopen", "triad930", "q3", "silverbullet", "nano369", "aligned")   # nyopen: NY open v2; triad930: 9:30
+STRATEGIES = ("nyopen", "triad930", "q3", "silverbullet", "nano369", "aligned", "pmsb", "ssmt945")   # nyopen: NY open v2; triad930: 9:30
                                                              # manipulation; q3: Q3-of-Q3; silverbullet: silver
                                                              # bullet models; nano369: nano 3/6/9 quarters + SSMT
 CYCLES = ("nano", "micro", "90m")
@@ -229,6 +229,72 @@ class AlignedConfig:
 
 
 @dataclass(frozen=True)
+class PmsbConfig:
+    """PM silver bullet with QQQ / SPY SMT (strategy: pmsb); see quarterly/pmsb.py."""
+    range_start: "tuple[int, int]" = (12, 0)        # liquidity: bars 12:00-13:29
+    range_end: "tuple[int, int]" = (13, 30)
+    window_start: "tuple[int, int]" = (14, 0)       # signals on bars 14:00-14:59
+    window_end: "tuple[int, int]" = (15, 0)
+    smt: "tuple[str, ...]" = ("QQQ", "SPY")         # SMT: exactly one of these takes its range high / low
+    trade: str = "QQQ"
+    mss_bars: int = 5                               # MSS: close beyond the bars before the extreme
+    stop_buffer: float = 0.0
+    allow_longs: bool = True
+    allow_shorts: bool = True
+    max_trades_per_day: int = 1
+    flat_at: "Optional[tuple[int, int]]" = (15, 55)
+    risk_pct: float = 1.0                           # own sizing
+    max_leverage: float = 4.0
+
+    def __post_init__(self) -> None:
+        if len(self.smt) < 2 or len(set(self.smt)) != len(self.smt):
+            raise ValueError("pmsb smt needs at least two different symbols")
+        if not (self.range_start < self.range_end <= self.window_start < self.window_end):
+            raise ValueError("pmsb: range_start < range_end <= window_start < window_end")
+        if self.mss_bars < 1 or self.stop_buffer < 0 or self.max_trades_per_day < 1:
+            raise ValueError("pmsb: mss_bars >= 1, stop_buffer >= 0, max_trades_per_day >= 1")
+        if self.risk_pct <= 0 or self.max_leverage <= 0:
+            raise ValueError("pmsb risk_pct and max_leverage must be > 0")
+
+
+@dataclass(frozen=True)
+class Ssmt945Config:
+    """09:45 micro sequential SMT across QQQ / SPY / DIA, reclaim, trade SPY (strategy: ssmt945); see
+    quarterly/ssmt945.py."""
+    range_start: "tuple[int, int]" = (9, 23)        # previous micro quarter: bars 09:23-09:44
+    range_end: "tuple[int, int]" = (9, 45)
+    window_start: "tuple[int, int]" = (9, 45)       # current micro quarter: signals on bars 09:45-10:07
+    window_end: "tuple[int, int]" = (10, 8)
+    smt: "tuple[str, ...]" = ("QQQ", "SPY", "DIA")  # SMT: some but not all take their previous-quarter high / low
+    trade: str = "SPY"
+    premium: str = "tdo"                            # tdo: sell above / buy below the True Day Open; none: no filter
+    target_rr: float = 4.0
+    stop_buffer: float = 0.0
+    allow_longs: bool = True
+    allow_shorts: bool = True
+    max_trades_per_day: int = 1
+    flat_at: "Optional[tuple[int, int]]" = (15, 55)
+    risk_pct: float = 1.0                           # own sizing
+    max_leverage: float = 4.0
+
+    @property
+    def mss_bars(self) -> int:                      # the reclaim needs no bars before the window (PmsbEngine)
+        return 0
+
+    def __post_init__(self) -> None:
+        if len(self.smt) < 2 or len(set(self.smt)) != len(self.smt):
+            raise ValueError("ssmt945 smt needs at least two different symbols")
+        if not (self.range_start < self.range_end <= self.window_start < self.window_end):
+            raise ValueError("ssmt945: range_start < range_end <= window_start < window_end")
+        if self.premium not in ("tdo", "none"):
+            raise ValueError("ssmt945 premium must be 'tdo' or 'none'")
+        if self.target_rr <= 0 or self.stop_buffer < 0 or self.max_trades_per_day < 1:
+            raise ValueError("ssmt945: target_rr > 0, stop_buffer >= 0, max_trades_per_day >= 1")
+        if self.risk_pct <= 0 or self.max_leverage <= 0:
+            raise ValueError("ssmt945 risk_pct and max_leverage must be > 0")
+
+
+@dataclass(frozen=True)
 class NotificationsConfig:
     """Trade alerts from the live bot and the status file the dashboard reads (python -m quarterly dashboard)."""
     enabled: bool = True
@@ -260,6 +326,8 @@ class QuarterlyConfig:
     silverbullet: SilverBulletConfig = field(default_factory=SilverBulletConfig)
     nano369: Nano369Config = field(default_factory=Nano369Config)
     aligned: AlignedConfig = field(default_factory=AlignedConfig)
+    pmsb: PmsbConfig = field(default_factory=PmsbConfig)
+    ssmt945: Ssmt945Config = field(default_factory=Ssmt945Config)
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
     session_start_hour: int = 7
     pairs: List[Pair] = field(default_factory=list)
@@ -382,6 +450,18 @@ def load_config(path: Optional[Path] = None, env: Optional[Dict[str, str]] = Non
         al["exit_by"] = tuple(_hhmm(t) for t in al["exit_by"] or ())
     if al.get("flat_at") is not None:
         al["flat_at"] = _hhmm(al["flat_at"])
+    pm = dict(raw.pop("pmsb", None) or {})
+    for k in ("range_start", "range_end", "window_start", "window_end", "flat_at"):
+        if pm.get(k) is not None:
+            pm[k] = _hhmm(pm[k])
+    if "smt" in pm:
+        pm["smt"] = tuple(pm["smt"] or ())
+    s9 = dict(raw.pop("ssmt945", None) or {})
+    for k in ("range_start", "range_end", "window_start", "window_end", "flat_at"):
+        if s9.get(k) is not None:
+            s9[k] = _hhmm(s9[k])
+    if "smt" in s9:
+        s9["smt"] = tuple(s9["smt"] or ())
     nt = dict(raw.pop("notifications", None) or {})
     for k in ("lead_minutes", "heads_up"):
         if k in nt:
@@ -393,6 +473,8 @@ def load_config(path: Optional[Path] = None, env: Optional[Dict[str, str]] = Non
         silverbullet=SilverBulletConfig(**sb),
         nano369=Nano369Config(**n9),
         aligned=AlignedConfig(**al),
+        pmsb=PmsbConfig(**pm),
+        ssmt945=Ssmt945Config(**s9),
         notifications=NotificationsConfig(**nt),
         triad=triad,
         nyopen=NyOpenConfig(**ny),

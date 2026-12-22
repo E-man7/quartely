@@ -288,16 +288,26 @@ def make_engine(cfg: QuarterlyConfig, verbose: bool = True):
         from quarterly.aligned import AlignedEngine
 
         return AlignedEngine(cfg, verbose=verbose)
+    if cfg.strategy == "pmsb":
+        from quarterly.pmsb import PmsbEngine
+
+        return PmsbEngine(cfg, verbose=verbose)
+    if cfg.strategy == "ssmt945":
+        from quarterly.ssmt945 import Ssmt945Engine
+
+        return Ssmt945Engine(cfg, verbose=verbose)
     return TriadEngine(cfg, verbose=verbose)
 
 
 def strategy_label(cfg: QuarterlyConfig) -> str:
     if len(cfg.strategies) > 1:
         names = {"q3": "Q3-of-Q3", "nyopen": "NY open v2", "silverbullet": "Silver bullet", "triad930": "Triad 9:30",
-                 "nano369": "Nano 3/6/9", "aligned": "Aligned SSMT"}
+                 "nano369": "Nano 3/6/9", "aligned": "Aligned SSMT", "pmsb": "PM silver bullet SMT",
+                 "ssmt945": "09:45 micro SSMT"}
         return " + ".join(names[s] for s in cfg.strategies)
     return {"q3": "Q3-of-Q3", "nyopen": "NY open v2", "silverbullet": "Silver bullet",
-            "nano369": "Nano 3/6/9", "aligned": "Aligned SSMT"}.get(cfg.strategy, "Triad 9:30 manipulation")
+            "nano369": "Nano 3/6/9", "aligned": "Aligned SSMT", "pmsb": "PM silver bullet SMT",
+                 "ssmt945": "09:45 micro SSMT"}.get(cfg.strategy, "Triad 9:30 manipulation")
 
 
 def chart_spans(cfg: QuarterlyConfig, day: date) -> "tuple[tuple[pd.Timestamp, pd.Timestamp], tuple[pd.Timestamp, pd.Timestamp]]":
@@ -325,5 +335,13 @@ def chart_spans(cfg: QuarterlyConfig, day: date) -> "tuple[tuple[pd.Timestamp, p
     if cfg.strategy == "aligned":
         st = clock(day, (9, 45))
         return (st, st + pd.Timedelta(minutes=22, seconds=30)), (clock(day, (9, 0)), clock(day, (10, 30)))
+    if cfg.strategy == "pmsb":
+        pc = cfg.pmsb
+        return ((clock(day, pc.window_start), clock(day, pc.window_end)),
+                (clock(day, pc.range_start), clock(day, pc.flat_at or (16, 0))))
+    if cfg.strategy == "ssmt945":
+        sc = cfg.ssmt945
+        return ((clock(day, sc.window_start), clock(day, sc.window_end)),
+                (clock(day, sc.range_start), clock(day, sc.flat_at or (16, 0))))
     tc = cfg.triad
     return (clock(day, tc.window_start), clock(day, tc.window_end)), (clock(day, tc.range_start), clock(day, tc.flat_at))

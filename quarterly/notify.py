@@ -77,6 +77,14 @@ def entry_windows(cfg: QuarterlyConfig, day: date) -> List[Window]:
         out += nano_windows(cfg, day)
     if "aligned" in cfg.strategies:
         out += aligned_windows(cfg, day)
+    if "pmsb" in cfg.strategies and day.weekday() < 5:
+        pc = cfg.pmsb                        # signals on bars opening in the window, entries a minute later
+        st, en = clock(day, pc.window_start) + MINUTE, clock(day, pc.window_end)
+        out.append(Window("pmsb", st, en, f"PM silver bullet SMT {st - MINUTE:%H:%M}-{en:%H:%M} ({pc.trade})"))
+    if "ssmt945" in cfg.strategies and day.weekday() < 5:
+        sc = cfg.ssmt945                     # signals on bars opening in the window, entries a minute later
+        st, en = clock(day, sc.window_start) + MINUTE, clock(day, sc.window_end)
+        out.append(Window("ssmt945", st, en, f"09:45 micro SSMT {st - MINUTE:%H:%M}-{en:%H:%M} ({sc.trade})"))
     return sorted(out, key=lambda w: (w.start, w.strategy))
 
 

@@ -45,8 +45,9 @@ STALE_SIGNAL_SECONDS = 150          # never act on an entry from a bar older tha
 # (2026-10-22). If a closed bar's close is beyond the stop by this fraction, close at market ourselves.
 BACKUP_STOP_TOLERANCE = 0.0005
 BACKUP_STOP_MAX_BAR_AGE = 180       # seconds: only judge on a recent bar
+FLATTEN_RETRY_MINUTES = 4          # a failed flatten at flat_at (15:55) is retried each minute until 15:59
 QUIET_LOGGERS = ("quarterly.signals", "quarterly.triad", "quarterly.nyopen", "quarterly.silverbullet",
-                 "quarterly.nano369", "quarterly.aligned")
+                 "quarterly.nano369", "quarterly.aligned", "quarterly.pmsb", "quarterly.ssmt945")
 
 
 @contextmanager
@@ -242,6 +243,8 @@ class QuarterlyBot:
             if reason:
                 log.warning("opting out of trade", extra={"symbol": sym, "qty": qty, "reason": reason})
                 self.executor.flatten([sym], reason=reason)
+                if sym in self.executor.unflattened:
+                    continue                    # still held: the next loop tries again
                 self.positions.pop(sym, None)
                 self.stops.pop(sym, None)
                 self.notify.event("exit", f"Opted out of {sym}", f"Closing {qty:g} {sym} at market: {reason}",
@@ -266,6 +269,8 @@ class QuarterlyBot:
                 log.error("broker stop did not fill: closing at market (backup stop)",
                           extra={"symbol": sym, "qty": qty, "stop": stop, "close": close, "bar": str(bar["ts"])})
                 self.executor.flatten([sym], reason="backup stop")
+                if sym in self.executor.unflattened:
+                    continue                    # still held: the next loop tries again
                 self.positions.pop(sym, None)
                 self.stops.pop(sym, None)
                 self.notify.event("exit", f"Backup stop: {sym} closed", f"Broker stop {stop:.2f} did not fill; "
@@ -277,11 +282,22 @@ class QuarterlyBot:
         if flat is None:
             return
         if now >= flat and trading_day(now) == self.engine.day and self.flattened_day != self.engine.day:
-            self.flattened_day = self.engine.day
             closed = self.executor.flatten(self.cfg.symbols)
+            failed = list(self.executor.unflattened)
+            last_try = now >= flat + pd.Timedelta(minutes=FLATTEN_RETRY_MINUTES)
+            if not failed or last_try:          # else the next loop (a minute on) tries again
+                self.flattened_day = self.engine.day
+            for sym in closed:
+                self.positions.pop(sym, None)
+                self.stops.pop(sym, None)
             if closed:
                 self.notify.event("exit", "Flatten time", f"Closed {', '.join(closed)} at {flat:%H:%M}", now,
                                   {"symbols": closed})
+            if failed:
+                msg = ("Could not close it: it may be held overnight without its stop. Close it by hand."
+                       if last_try else "Retrying next minute.")
+                self.notify.event("error", f"Flatten failed: {', '.join(failed)}", msg, now,
+                                  {"symbols": failed, "final": last_try})
 
     # ------------------------------------------------------- notifications
     def _notify_entry(self, dec, strat: str, now: pd.Timestamp) -> None:

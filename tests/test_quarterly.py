@@ -852,7 +852,7 @@ def _base():
 
 def test_nyopen_is_the_default_strategy():
     c = load_config(env={})
-    assert c.strategy == "nyopen" and c.strategies == ("nyopen", "silverbullet", "aligned", "nano369")
+    assert c.strategy == "nyopen" and c.strategies == ("nyopen", "silverbullet", "aligned", "pmsb", "ssmt945")
     assert isinstance(make_engine(dataclasses.replace(c, strategy="nyopen", strategies=("nyopen",))), NyOpenEngine)
     assert c.nyopen.entry_times == ((9, 30),) and c.nyopen.smt_from == (7, 30)              # 09:45 switched off
     with pytest.raises(ValueError):
@@ -1244,3 +1244,90 @@ def test_multi_live_trades_with_the_strategy_prefix_and_restarts_safely(fake_cli
     bot2.connect()
     bot2.rebuild()
     assert bot2._sub("silverbullet").days["AAA"].trades == 1 and bot2._sub("nyopen").days["AAA"].trades == 0
+
+
+# ================================================= flatten: wait for bracket legs to cancel
+class FlattenBroker:
+    """Positions plus one bracket whose legs take `cancel_polls` status checks to report cancelled."""
+
+    def __init__(self, cancel_polls=3, leg_fills=False, qty=515):
+        self.pos = {"SPY": qty}
+        self.legs = {"stop": "held", "target": "new"}
+        self.cancel_polls, self.leg_fills = cancel_polls, leg_fills
+        self.polls, self.calls = 0, []
+
+    def get_positions(self):
+        return [{"symbol": s, "qty": q} for s, q in self.pos.items()]
+
+    def open_orders(self, sym):
+        legs = [SimpleNamespace(id=k, status=v) for k, v in self.legs.items()]
+        return [SimpleNamespace(id="parent", status="filled", legs=legs)]
+
+    def cancel(self, oid):
+        self.calls.append(("cancel", oid))
+
+    def get_order(self, oid):
+        self.polls += 1
+        if self.leg_fills and oid == "target":             # the target filled before its cancel landed
+            self.pos.pop("SPY", None)
+            return SimpleNamespace(status="filled")
+        if self.polls > self.cancel_polls:
+            self.legs[oid] = "canceled"
+        return SimpleNamespace(status="pending_cancel" if self.legs[oid] != "canceled" else "canceled")
+
+    def close_position(self, sym):
+        assert all(v == "canceled" for v in self.legs.values()), "shares still held for orders"
+        self.calls.append(("close", sym))
+
+
+def _flat_executor(broker):
+    t = [0.0]
+    ex = Executor(cfg(), broker, sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
+    return ex
+
+
+def test_flatten_waits_for_leg_cancels_before_closing():
+    b = FlattenBroker(cancel_polls=6)                      # 2026-12-07: the target leg took 12 s to cancel
+    ex = _flat_executor(b)
+    assert ex.flatten(["SPY", "QQQ"]) == ["SPY"] and ex.unflattened == []
+    assert b.calls == [("cancel", "stop"), ("cancel", "target"), ("close", "SPY")]
+
+
+def test_flatten_gives_up_when_legs_never_cancel():
+    b = FlattenBroker(cancel_polls=10**9)
+    ex = _flat_executor(b)
+    assert ex.flatten(["SPY"]) == [] and ex.unflattened == ["SPY"]
+    assert ("close", "SPY") not in b.calls
+
+
+def test_flatten_counts_a_leg_fill_during_cancel_as_flat():
+    b = FlattenBroker(leg_fills=True)
+    ex = _flat_executor(b)
+    assert ex.flatten(["SPY"]) == ["SPY"] and ex.unflattened == []
+    assert ("close", "SPY") not in b.calls
+
+
+def test_flatten_reports_a_rejected_close():
+    b = FlattenBroker(cancel_polls=0)
+    b.close_position = lambda sym: (_ for _ in ()).throw(RuntimeError("insufficient qty available"))
+    ex = _flat_executor(b)
+    assert ex.flatten(["SPY"]) == [] and ex.unflattened == ["SPY"]
+
+
+def test_maybe_flatten_retries_each_minute_until_1559():
+    day = date(2026, 12, 7)
+    attempts, events = [], []
+
+    def flatten(syms, reason=""):
+        attempts.append(1)
+        ex.unflattened = ["SPY"]
+        return []
+
+    ex = SimpleNamespace(flatten=flatten, unflattened=[])
+    bot = SimpleNamespace(engine=SimpleNamespace(flatten_at=ny(day, "15:55"), day=day), executor=ex,
+                          flattened_day=None, positions={"SPY": 515}, stops={"SPY": 718.94}, cfg=cfg(),
+                          notify=SimpleNamespace(event=lambda kind, title, *a, **k: events.append((kind, title))))
+    for t in ("15:55", "15:56", "15:57", "15:58", "15:59", "16:00"):
+        QuarterlyBot.maybe_flatten(bot, ny(day, t) + pd.Timedelta(seconds=5))
+    assert len(attempts) == 5 and bot.flattened_day == day               # 15:55-15:59, then it stops
+    assert events[-1] == ("error", "Flatten failed: SPY") and "SPY" in bot.positions

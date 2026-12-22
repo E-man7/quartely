@@ -3,13 +3,20 @@
 # account: run ONE of them at a time.
 # Keys come from .env only. Paper unless the environment has LIVE_TRADING=true.
 
-# Active: nyopen (NY open v2, 09:30), silverbullet (03:00 / 10:00 / 14:00) and nano369 (nano 3/6/9 quarters,
-# QQQ, 09:30-15:45), run together by one bot. Each has its own order prefix (qtny / qtsb / qtn9) and trade
-# limits; an index holds one position at a time, and on the same index and minute the first listed wins.
-# nano369 is listed last and stays flat in the nyopen / silverbullet entry windows. triad930 and q3 are dormant.
+# Active: nyopen (NY open v2, 09:30) and silverbullet (10:00 / 14:00), run together by one bot. Each has its
+# own order prefix (qtny / qtsb) and trade limits; an index holds one position at a time, and on the same index
+# and minute the first listed wins. triad930 and q3 are dormant. nano369 (prefix qtn9) turned off 2026-12-17:
+# 9 live paper trades 2026-11-30..12-17, -$487; add it back to the end of `strategies` to re-enable.
 # aligned (NY 3-3-3 micro SSMT, 09:45-10:07, 1R, prefix qtal) added 2026-12-01 on paper: it closes by 10:19,
 # so nyopen / silverbullet trade exactly as without it (Jun-Nov combined backtest: identical trades).
-strategies: [nyopen, silverbullet, aligned, nano369]
+# pmsb (PM silver bullet, QQQ/SPY SMT, prefix qtpm) added 2026-12-21 on paper. It holds QQQ 14:00-15:55, so on rare
+# days silverbullet's PM session cannot enter QQQ (Nov 2025-Dec 2026 combined backtest: 1 of 232 silverbullet trades
+# changed, 2026-08-05; accepted by the user). Remove it from `strategies` to turn it off.
+# ssmt945 (09:45 micro SSMT on QQQ/SPY/DIA, reclaim, trades SPY at 4R, prefix qtms) added 2026-12-22 on paper. Listed
+# last, it can hold SPY until 15:55, so silverbullet / aligned sometimes cannot use SPY (Nov 2025-Dec 2026 combined
+# backtest: nyopen identical, silverbullet 2 trades changed, aligned 12 changed with the same P&L, pmsb 1 lost;
+# combined +$17.0k -> +$24.1k, max drawdown 17.5% -> 20.2%; accepted by the user). Remove it to turn it off.
+strategies: [nyopen, silverbullet, aligned, pmsb, ssmt945]
 
 # --- nyopen ---------------------------------------------------------------
 # At exactly 09:30 NY (daylight saving handled): an index above both its 00:00
@@ -163,6 +170,49 @@ silverbullet:
   max_trades_per_session: 1
   flat_at: "15:55"
 
+# --- pmsb ------------------------------------------------------------------
+# PM silver bullet with QQQ / SPY SMT (quarterly/pmsb.py, research: scripts/ict_smt_research.py). Liquidity = each
+# market's 12:00-13:30 high/low. In 14:00-15:00, exactly one of QQQ / SPY trades beyond its own high (bearish) or
+# low (bullish); when the market that swept closes beyond the low/high of the 5 bars before its extreme (MSS), the
+# first such signal of the day shorts / buys QQQ at the next open. Stop: QQQ's window high/low; target: the other
+# side of QQQ's 12:00-13:30 range; flat at 15:55. Bot backtest Nov 17 2025-Dec 16 2026 (IEX): 62 trades, 43.5% wins,
+# +0.44R, PF 1.79, max drawdown 2.1%. Research Nov 2024-Dec 2026 with 1c slippage: IEX +0.40R, SIP +0.43R.
+pmsb:
+  range_start: "12:00"
+  range_end: "13:30"
+  window_start: "14:00"
+  window_end: "15:00"
+  smt: [QQQ, SPY]
+  trade: QQQ
+  mss_bars: 5
+  stop_buffer: 0.0
+  max_trades_per_day: 1
+  flat_at: "15:55"
+  risk_pct: 1.0                  # own sizing (as nyopen / silverbullet)
+  max_leverage: 4.0
+
+# --- ssmt945 ---------------------------------------------------------------
+# 09:45 micro sequential SMT (quarterly/ssmt945.py, research: scripts/ict_smt_research.py, setup ssmtM_0945).
+# Liquidity = each market's high/low of the previous micro quarter, 09:23-09:44. In the 09:45-10:07 quarter, some but
+# not all of QQQ / SPY / DIA trade beyond it; when every market that swept closes back inside (reclaim), the first
+# such signal of the day sells SPY (bearish) only above its True Day Open / buys only below it, at the next open.
+# Stop: SPY's window high/low; target 4R; flat at 15:55. Bot backtest Nov 17 2025-Dec 16 2026 (IEX): 117 trades,
+# 29% wins, +0.39R, max drawdown 4.6%, +$10.3k alone. Research Nov 2024-Dec 2026 (SIP): 215 trades, +0.35R.
+ssmt945:
+  range_start: "09:23"
+  range_end: "09:45"
+  window_start: "09:45"
+  window_end: "10:08"
+  smt: [QQQ, SPY, DIA]
+  trade: SPY
+  premium: tdo                   # tdo | none
+  target_rr: 4.0
+  stop_buffer: 0.0
+  max_trades_per_day: 1
+  flat_at: "15:55"               # keep at 15:55: the bot flattens everything at the earliest strategy's flat_at
+  risk_pct: 1.0
+  max_leverage: 4.0
+
 # Trade alerts from the live bot (python -m quarterly live) and the dashboard that shows them
 # (python -m quarterly dashboard, then open http://127.0.0.1:8060). Alerts: a heads-up `lead_minutes`
 # before each entry window opens, "entering now" just before an order is sent, then its result, and
@@ -170,7 +220,7 @@ silverbullet:
 notifications:
   enabled: true
   lead_minutes: [5, 1]           # heads-up 5 and 1 minutes before a window (the loop runs once a minute)
-  heads_up: [nyopen, silverbullet, aligned, nano369]   # nano369: only quarters with a fresh SSMT behind them
+  heads_up: [nyopen, silverbullet, aligned, nano369, pmsb, ssmt945]   # only for strategies listed above; nano369: only quarters with a fresh SSMT
   desktop: true                  # macOS notification with sound
   sound: Glass                   # any name in /System/Library/Sounds; "" for silent
   webhook: false                 # also post to ALERT_WEBHOOK_URL from .env (Slack / Discord)
