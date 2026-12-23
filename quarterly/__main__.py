@@ -151,17 +151,6 @@ def main(argv=None) -> int:
         ac = cfg.aligned
         when = (f"{ac.cycle} SSMT in the aligned quarter of sessions {list(ac.sessions)}, {ac.target_rr:g}R, "
                 f"exit by " + ", ".join("{:02d}:{:02d}".format(*t) for t in ac.exit_by))
-    elif cfg.strategy == "pmsb":
-        pc = cfg.pmsb
-        when = ("{} vs {} SMT on the {:02d}:{:02d}-{:02d}:{:02d} range, window {:02d}:{:02d}-{:02d}:{:02d}, MSS, "
-                "trade {}, target the other side of the range").format(
-            pc.smt[0], pc.smt[1], *pc.range_start, *pc.range_end, *pc.window_start, *pc.window_end, pc.trade)
-    elif cfg.strategy == "ssmt945":
-        sc = cfg.ssmt945
-        when = ("{} micro SSMT on the {:02d}:{:02d}-{:02d}:{:02d} quarter, window {:02d}:{:02d}-{:02d}:{:02d}, reclaim, "
-                "trade {}, premium {}, {:g}R").format(
-            "/".join(sc.smt), *sc.range_start, *sc.range_end, *sc.window_start, *sc.window_end, sc.trade,
-            sc.premium, sc.target_rr)
     elif cfg.strategy == "nyopen":
         when = "entries " + ", ".join("{:02d}:{:02d}".format(*t) for t in cfg.nyopen.entry_times)
     else:

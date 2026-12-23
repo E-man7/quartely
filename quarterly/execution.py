@@ -36,7 +36,7 @@ def order_status(o) -> str:
     return str(getattr(o.status, "value", o.status)).lower()
 
 
-PREFIXES = {"q3": ORDER_PREFIX, "triad930": "qt930", "nyopen": "qtny", "silverbullet": "qtsb", "nano369": "qtn9", "aligned": "qtal", "pmsb": "qtpm", "ssmt945": "qtms"}
+PREFIXES = {"q3": ORDER_PREFIX, "triad930": "qt930", "nyopen": "qtny", "silverbullet": "qtsb", "nano369": "qtn9", "aligned": "qtal"}
 
 
 def sizing(cfg: QuarterlyConfig) -> "tuple[float, float]":
@@ -46,10 +46,6 @@ def sizing(cfg: QuarterlyConfig) -> "tuple[float, float]":
         return cfg.nano369.risk_pct, min(cfg.max_leverage, cfg.nano369.max_leverage)
     if cfg.strategy == "aligned":
         return cfg.aligned.risk_pct, min(cfg.max_leverage, cfg.aligned.max_leverage)
-    if cfg.strategy == "pmsb":
-        return cfg.pmsb.risk_pct, min(cfg.max_leverage, cfg.pmsb.max_leverage)
-    if cfg.strategy == "ssmt945":
-        return cfg.ssmt945.risk_pct, min(cfg.max_leverage, cfg.ssmt945.max_leverage)
     return cfg.risk_pct, cfg.max_leverage
 
 

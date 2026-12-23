@@ -852,7 +852,7 @@ def _base():
 
 def test_nyopen_is_the_default_strategy():
     c = load_config(env={})
-    assert c.strategy == "nyopen" and c.strategies == ("nyopen", "silverbullet", "aligned", "pmsb", "ssmt945")
+    assert c.strategy == "nyopen" and c.strategies == ("nyopen", "silverbullet", "aligned")
     assert isinstance(make_engine(dataclasses.replace(c, strategy="nyopen", strategies=("nyopen",))), NyOpenEngine)
     assert c.nyopen.entry_times == ((9, 30),) and c.nyopen.smt_from == (7, 30)              # 09:45 switched off
     with pytest.raises(ValueError):

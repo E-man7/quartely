@@ -47,7 +47,7 @@ BACKUP_STOP_TOLERANCE = 0.0005
 BACKUP_STOP_MAX_BAR_AGE = 180       # seconds: only judge on a recent bar
 FLATTEN_RETRY_MINUTES = 4          # a failed flatten at flat_at (15:55) is retried each minute until 15:59
 QUIET_LOGGERS = ("quarterly.signals", "quarterly.triad", "quarterly.nyopen", "quarterly.silverbullet",
-                 "quarterly.nano369", "quarterly.aligned", "quarterly.pmsb", "quarterly.ssmt945")
+                 "quarterly.nano369", "quarterly.aligned")
 
 
 @contextmanager
